@@ -7,7 +7,7 @@
 #include "minibmc/redfish.h"
 
 static bmc_state_t st;
-static char body[8192];
+static char body[16384];
 static int status;
 
 static int setup(void **s) {
@@ -118,6 +118,62 @@ static void test_method_not_allowed(void **s) {
     assert_int_equal(status, 405);
 }
 
+static void test_log_service_tree(void **s) {
+    (void)s;
+    get("/redfish/v1/Managers/1");
+    assert_int_equal(status, 200);
+    assert_non_null(strstr(body, "\"ManagerType\":\"BMC\""));
+    get("/redfish/v1/Managers/1/LogServices/SEL");
+    assert_int_equal(status, 200);
+    assert_non_null(strstr(body, "\"LogEntryType\":\"SEL\""));
+    get("/redfish/v1/Managers/1/LogServices/SEL/Entries");
+    assert_non_null(strstr(body, "\"Members@odata.count\":0"));
+}
+
+static void test_log_entries_after_threshold_crossing(void **s) {
+    (void)s;
+    sensor_snapshot_t sn;
+    bmc_state_snapshot(&st, &sn, NULL);
+    sn.value[SENSOR_TEMP] = 75.0;
+    sn.wall_ms = 1700000000000ull; /* 2023-11-14T22:13:20Z */
+    bmc_state_update(&st, &sn);
+
+    get("/redfish/v1/Managers/1/LogServices/SEL/Entries");
+    assert_non_null(strstr(body, "\"Members@odata.count\":1"));
+    assert_non_null(strstr(body, "/SEL/Entries/1\""));
+
+    get("/redfish/v1/Managers/1/LogServices/SEL/Entries/1");
+    assert_int_equal(status, 200);
+    assert_non_null(strstr(body, "\"Severity\":\"Critical\""));
+    assert_non_null(strstr(body, "\"EntryCode\":\"Assert\""));
+    assert_non_null(strstr(body, "\"Created\":\"2023-11-14T22:13:20Z\""));
+    assert_non_null(strstr(body, "upper critical threshold asserted: reading 75.000 degC, limit 60.000 degC"));
+}
+
+static void test_log_entry_not_found(void **s) {
+    (void)s;
+    get("/redfish/v1/Managers/1/LogServices/SEL/Entries/42");
+    assert_int_equal(status, 404);
+    get("/redfish/v1/Managers/1/LogServices/SEL/Entries/abc");
+    assert_int_equal(status, 404);
+    get("/redfish/v1/Managers/1/LogServices/SEL/Entries/");
+    assert_int_equal(status, 200); /* trailing slash normalised to the collection */
+}
+
+static void test_full_sel_fits_in_response_buffer(void **s) {
+    (void)s;
+    sensor_snapshot_t sn;
+    bmc_state_snapshot(&st, &sn, NULL);
+    for (int i = 0; i < SEL_MAX + 20; i++) { /* flap the threshold to fill (and wrap) the ring */
+        sn.value[SENSOR_TEMP] = (i % 2) ? 30.0 : 75.0;
+        bmc_state_update(&st, &sn);
+    }
+    get("/redfish/v1/Managers/1/LogServices/SEL/Entries");
+    assert_int_equal(status, 200);
+    size_t n = strlen(body);
+    assert_true(n > 0 && body[n - 1] == '}' && body[n - 2] == ']'); /* complete, not truncated */
+}
+
 int main(void) {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup_teardown(test_service_root, setup, teardown),
@@ -130,6 +186,10 @@ int main(void) {
         cmocka_unit_test_setup_teardown(test_offline_sensor, setup, teardown),
         cmocka_unit_test_setup_teardown(test_not_found, setup, teardown),
         cmocka_unit_test_setup_teardown(test_method_not_allowed, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_log_service_tree, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_log_entries_after_threshold_crossing, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_log_entry_not_found, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_full_sel_fits_in_response_buffer, setup, teardown),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

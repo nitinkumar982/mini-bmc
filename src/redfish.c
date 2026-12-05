@@ -2,7 +2,9 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef struct {
     char *p;
@@ -51,6 +53,29 @@ static void odata(buf_t *b, const char *id, const char *type, const char *name) 
     app(b, "\"@odata.id\":\"%s\",\"@odata.type\":\"%s\",\"Name\":\"%s\"", id, type, name);
 }
 
+#define SEL_ENTRIES "/redfish/v1/Managers/1/LogServices/SEL/Entries"
+
+static void iso8601(char *out, size_t n, uint64_t wall_ms) {
+    time_t t = (time_t)(wall_ms / 1000u);
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    strftime(out, n, "%Y-%m-%dT%H:%M:%SZ", &tm);
+}
+
+static void entry_json(buf_t *b, const sel_entry_t *e) {
+    const sensor_info_t *si = sensor_info(e->sensor);
+    char created[32];
+    iso8601(created, sizeof(created), e->wall_ms);
+    app(b, "{\"@odata.id\":\"" SEL_ENTRIES "/%u\",\"@odata.type\":\"#LogEntry.v1_4_0.LogEntry\","
+           "\"Id\":\"%u\",\"Name\":\"System Event Log Entry\",\"EntryType\":\"SEL\","
+           "\"EntryCode\":\"%s\",\"SensorType\":\"%s\",\"SensorNumber\":%d,\"Severity\":\"%s\","
+           "\"Created\":\"%s\","
+           "\"Message\":\"%s %s critical threshold %s: reading %.3f %s, limit %.3f %s\"}",
+        e->id, e->id, e->asserted ? "Assert" : "Deassert", si->redfish_type, e->sensor,
+        e->asserted ? "Critical" : "OK", created, si->name, e->lower ? "lower" : "upper",
+        e->asserted ? "asserted" : "deasserted", e->value, si->unit, e->threshold, si->unit);
+}
+
 static void error_body(buf_t *b, const char *code, const char *msg) {
     app(b, "{\"error\":{\"code\":\"Base.1.0.%s\",\"message\":\"%s\"}}", code, msg);
 }
@@ -86,7 +111,8 @@ size_t redfish_route(bmc_state_t *st, const char *method, const char *path_in, c
         odata(&b, "/redfish/v1/", "#ServiceRoot.v1_5_0.ServiceRoot", "Mini BMC Root Service");
         app(&b, ",\"Id\":\"RootService\",\"RedfishVersion\":\"1.6.0\","
                 "\"Systems\":{\"@odata.id\":\"/redfish/v1/Systems\"},"
-                "\"Chassis\":{\"@odata.id\":\"/redfish/v1/Chassis\"}}");
+                "\"Chassis\":{\"@odata.id\":\"/redfish/v1/Chassis\"},"
+                "\"Managers\":{\"@odata.id\":\"/redfish/v1/Managers\"}}");
     } else if (strcmp(path, "/redfish/v1/Systems") == 0) {
         app(&b, "{");
         odata(&b, "/redfish/v1/Systems", "#ComputerSystemCollection.ComputerSystemCollection", "Computer System Collection");
@@ -96,7 +122,8 @@ size_t redfish_route(bmc_state_t *st, const char *method, const char *path_in, c
         odata(&b, "/redfish/v1/Systems/1", "#ComputerSystem.v1_5_0.ComputerSystem", "Raspberry Pi 4");
         app(&b, ",\"Id\":\"1\",\"SystemType\":\"Physical\",\"PowerState\":\"On\","
                 "\"Status\":{\"State\":\"Enabled\",\"Health\":\"%s\"},"
-                "\"Links\":{\"Chassis\":[{\"@odata.id\":\"/redfish/v1/Chassis/1\"}]}}",
+                "\"Links\":{\"Chassis\":[{\"@odata.id\":\"/redfish/v1/Chassis/1\"}],"
+                "\"ManagedBy\":[{\"@odata.id\":\"/redfish/v1/Managers/1\"}]}}",
             overall_health(&snap, th));
     } else if (strcmp(path, "/redfish/v1/Chassis") == 0) {
         app(&b, "{");
@@ -166,6 +193,59 @@ size_t redfish_route(bmc_state_t *st, const char *method, const char *path_in, c
             b.len = 0;
             out[0] = '\0';
             error_body(&b, "ResourceMissingAtURI", "The requested sensor does not exist");
+        }
+    } else if (strcmp(path, "/redfish/v1/Managers") == 0) {
+        app(&b, "{");
+        odata(&b, "/redfish/v1/Managers", "#ManagerCollection.ManagerCollection", "Manager Collection");
+        app(&b, ",\"Members@odata.count\":1,\"Members\":[{\"@odata.id\":\"/redfish/v1/Managers/1\"}]}");
+    } else if (strcmp(path, "/redfish/v1/Managers/1") == 0) {
+        app(&b, "{");
+        odata(&b, "/redfish/v1/Managers/1", "#Manager.v1_3_0.Manager", "Mini BMC");
+        app(&b, ",\"Id\":\"1\",\"ManagerType\":\"BMC\",\"FirmwareVersion\":\"1.0.0\","
+                "\"Status\":{\"State\":\"Enabled\",\"Health\":\"%s\"},"
+                "\"LogServices\":{\"@odata.id\":\"/redfish/v1/Managers/1/LogServices\"}}",
+            overall_health(&snap, th));
+    } else if (strcmp(path, "/redfish/v1/Managers/1/LogServices") == 0) {
+        app(&b, "{");
+        odata(&b, "/redfish/v1/Managers/1/LogServices", "#LogServiceCollection.LogServiceCollection",
+              "Log Service Collection");
+        app(&b, ",\"Members@odata.count\":1,\"Members\":[{\"@odata.id\":\"/redfish/v1/Managers/1/LogServices/SEL\"}]}");
+    } else if (strcmp(path, "/redfish/v1/Managers/1/LogServices/SEL") == 0) {
+        app(&b, "{");
+        odata(&b, "/redfish/v1/Managers/1/LogServices/SEL", "#LogService.v1_1_0.LogService", "System Event Log");
+        app(&b, ",\"Id\":\"SEL\",\"LogEntryType\":\"SEL\",\"MaxNumberOfRecords\":%d,"
+                "\"OverWritePolicy\":\"WrapsWhenFull\",\"ServiceEnabled\":true,"
+                "\"Entries\":{\"@odata.id\":\"" SEL_ENTRIES "\"}}",
+            SEL_MAX);
+    } else if (strcmp(path, SEL_ENTRIES) == 0) {
+        size_t count = bmc_sel_count(st);
+        app(&b, "{");
+        odata(&b, SEL_ENTRIES, "#LogEntryCollection.LogEntryCollection", "System Event Log Entries");
+        app(&b, ",\"Members@odata.count\":%zu,\"Members\":[", count);
+        for (size_t i = 0; i < count; i++) {
+            sel_entry_t e;
+            if (!bmc_sel_get(st, i, &e)) break;
+            app(&b, "%s{\"@odata.id\":\"" SEL_ENTRIES "/%u\"}", i ? "," : "", e.id);
+        }
+        app(&b, "]}");
+    } else if (strncmp(path, SEL_ENTRIES "/", sizeof(SEL_ENTRIES)) == 0) {
+        const char *tail = path + sizeof(SEL_ENTRIES);
+        char *end;
+        unsigned long id = strtoul(tail, &end, 10);
+        bool found = false;
+        if (*tail && !*end) {
+            size_t count = bmc_sel_count(st);
+            for (size_t i = 0; i < count && !found; i++) {
+                sel_entry_t e;
+                if (bmc_sel_get(st, i, &e) && e.id == id) {
+                    entry_json(&b, &e);
+                    found = true;
+                }
+            }
+        }
+        if (!found) {
+            *status = 404;
+            error_body(&b, "ResourceMissingAtURI", "The requested log entry does not exist");
         }
     } else {
         *status = 404;

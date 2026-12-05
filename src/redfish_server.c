@@ -66,7 +66,7 @@ static void *conn_main(void *arg) {
     }
     req[got] = '\0';
 
-    char method[8], path[256], body[8192];
+    char method[8], path[256], body[16384];
     int status;
     size_t len;
     if (got == 0 || sscanf(req, "%7s %255s", method, path) != 2) {
