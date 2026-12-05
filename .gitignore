@@ -1,0 +1,4 @@
+build/
+*.sock
+compile_commands.json
+.cache/
