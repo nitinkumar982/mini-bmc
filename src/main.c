@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "minibmc/bmc_state.h"
+#include "minibmc/config.h"
 #include "minibmc/hal_i2c.h"
 #include "minibmc/ipmi.h"
 #include "minibmc/log.h"
@@ -25,12 +26,14 @@ static void usage(const char *prog) {
             "  --bind <addr>       Redfish bind addr  (default 127.0.0.1)\n"
             "  --port <n>          Redfish port       (default 8000)\n"
             "  --interval <ms>     sensor poll period (default 1000)\n"
+            "  --config <file>     threshold configuration (see config/minibmc.conf)\n"
             "  -h, --help\n",
             prog);
 }
 
 int main(int argc, char **argv) {
     const char *i2c_dev = NULL, *sock = "/tmp/minibmc.sock", *bind_addr = "127.0.0.1";
+    const char *config_path = NULL;
     int port = 8000;
     unsigned interval = 1000;
 
@@ -38,7 +41,7 @@ int main(int argc, char **argv) {
         {"sim", no_argument, 0, 's'},      {"i2c", required_argument, 0, 'i'},
         {"sock", required_argument, 0, 'k'}, {"bind", required_argument, 0, 'b'},
         {"port", required_argument, 0, 'p'}, {"interval", required_argument, 0, 't'},
-        {"help", no_argument, 0, 'h'},     {0, 0, 0, 0},
+        {"config", required_argument, 0, 'c'}, {"help", no_argument, 0, 'h'},     {0, 0, 0, 0},
     };
     int c;
     while ((c = getopt_long(argc, argv, "h", opts, NULL)) != -1) {
@@ -49,6 +52,7 @@ int main(int argc, char **argv) {
         case 'b': bind_addr = optarg; break;
         case 'p': port = atoi(optarg); break;
         case 't': interval = (unsigned)atoi(optarg); break;
+        case 'c': config_path = optarg; break;
         default: usage(argv[0]); return c == 'h' ? 0 : 2;
         }
     }
@@ -72,6 +76,16 @@ int main(int argc, char **argv) {
 
     bmc_state_t st;
     bmc_state_init(&st);
+    if (config_path) {
+        char err[160];
+        if (bmc_config_load(&st, config_path, err, sizeof(err)) != 0) {
+            BMC_LOG("config error: %s", err);
+            bmc_state_destroy(&st);
+            i2c_destroy(bus);
+            return 2;
+        }
+        BMC_LOG("loaded thresholds from %s", config_path);
+    }
 
     sensor_poller_t *poller = sensor_poller_start(bus, &st, interval);
     ipmi_server_t *ipmi = ipmi_server_start(&st, sock);
