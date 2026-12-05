@@ -1,0 +1,14 @@
+[Unit]
+Description=Mini BMC daemon
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/minibmcd --i2c /dev/i2c-1 --sock /run/minibmc/minibmc.sock --bind 127.0.0.1 --port 8000
+Restart=on-failure
+# I2C access without root: add the service user to the "i2c" group instead of using User=root
+SupplementaryGroups=i2c
+DynamicUser=yes
+RuntimeDirectory=minibmc
+
+[Install]
+WantedBy=multi-user.target
