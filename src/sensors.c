@@ -38,6 +38,12 @@ uint64_t bmc_now_ms(void) {
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
+uint64_t bmc_wall_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
 struct sensor_poller {
     pthread_t thread;
     atomic_bool stop;
@@ -95,6 +101,7 @@ static void poll_once(struct sensor_poller *p) {
     }
 
     s->ts_ms = bmc_now_ms();
+    s->wall_ms = bmc_wall_ms();
     s->seq++;
     bmc_state_update(p->st, s);
 }

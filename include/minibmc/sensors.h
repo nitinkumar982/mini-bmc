@@ -24,12 +24,14 @@ const sensor_info_t *sensor_info(int num);
 typedef struct {
     double value[SENSOR_MAX + 1]; /* index = sensor number */
     bool bme_ok, ina_ok;
-    uint64_t ts_ms; /* monotonic (uptime) */
+    uint64_t ts_ms;   /* monotonic (uptime) */
+    uint64_t wall_ms; /* Unix epoch, for log timestamps */
     uint32_t seq;
 } sensor_snapshot_t;
 
 bool sensor_valid(const sensor_snapshot_t *s, int num);
 uint64_t bmc_now_ms(void);
+uint64_t bmc_wall_ms(void);
 
 struct bmc_state;
 typedef struct sensor_poller sensor_poller_t;

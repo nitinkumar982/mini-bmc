@@ -10,7 +10,8 @@
 
 typedef struct {
     uint32_t id;
-    uint64_t ts_ms;
+    uint64_t ts_ms;   /* uptime */
+    uint64_t wall_ms; /* Unix epoch */
     uint8_t sensor;
     bool asserted; /* true = threshold crossed, false = back in range */
     bool lower;    /* true = lower threshold, false = upper */

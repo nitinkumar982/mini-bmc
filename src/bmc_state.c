@@ -26,6 +26,7 @@ static void sel_append(bmc_state_t *st, const sensor_snapshot_t *s, int num, boo
     sel_entry_t *e = &st->sel[st->sel_len++];
     e->id = st->sel_next_id++;
     e->ts_ms = s->ts_ms;
+    e->wall_ms = s->wall_ms;
     e->sensor = (uint8_t)num;
     e->asserted = asserted;
     e->lower = lower;
