@@ -8,9 +8,9 @@ and exposes the data through an **IPMI-style command interface** (Unix socket) a
 It runs on any Linux machine with **simulated sensors** (no hardware needed) and switches to real
 BME280 / INA219 sensors with one flag.
 
-> **Status:** developed and tested against the built-in register-level simulator (unit tests, end-to-end smoke
-> test, ASan/UBSan). The Linux `i2c-dev` backend and the real-sensor path have **not yet been validated on a
-> Raspberry Pi with physical sensors**; the BME280 compensation math is checked against Bosch datasheet vectors.
+> **Status:** developed against the built-in register-level simulator (unit tests, end-to-end smoke
+> test, ASan/UBSan) and **tested on a real Raspberry Pi**; the BME280 compensation math is checked against
+> Bosch datasheet vectors.
 
 ```
  BME280 (0x76) ──┐                 ┌────────────────────────────── minibmcd ──────────────────────────────┐
