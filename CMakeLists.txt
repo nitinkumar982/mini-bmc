@@ -25,6 +25,7 @@ add_library(minibmc STATIC
   src/ina219.c
   src/sensors.c
   src/bmc_state.c
+  src/config.c
   src/ipmi.c
   src/ipmi_server.c
   src/redfish.c
@@ -39,6 +40,7 @@ add_executable(bmc-cli tools/bmc_cli.c)
 target_link_libraries(bmc-cli PRIVATE minibmc)
 
 install(TARGETS minibmcd bmc-cli RUNTIME DESTINATION bin)
+install(FILES config/minibmc.conf DESTINATION etc/minibmc)
 
 enable_testing()
 find_package(PkgConfig QUIET)
@@ -46,7 +48,7 @@ if(PkgConfig_FOUND)
   pkg_check_modules(CMOCKA QUIET cmocka)
 endif()
 if(CMOCKA_FOUND)
-  foreach(t bme280 ina219 ipmi redfish poller)
+  foreach(t bme280 ina219 ipmi redfish poller config)
     add_executable(test_${t} tests/test_${t}.c)
     target_include_directories(test_${t} PRIVATE ${CMOCKA_INCLUDE_DIRS})
     target_link_libraries(test_${t} PRIVATE minibmc ${CMOCKA_LIBRARIES})

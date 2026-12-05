@@ -8,6 +8,10 @@ and exposes the data through an **IPMI-style command interface** (Unix socket) a
 It runs on any Linux machine with **simulated sensors** (no hardware needed) and switches to real
 BME280 / INA219 sensors with one flag.
 
+> **Status:** developed and tested against the built-in register-level simulator (unit tests, end-to-end smoke
+> test, ASan/UBSan). The Linux `i2c-dev` backend and the real-sensor path have **not yet been validated on a
+> Raspberry Pi with physical sensors**; the BME280 compensation math is checked against Bosch datasheet vectors.
+
 ```
  BME280 (0x76) ──┐                 ┌────────────────────────────── minibmcd ──────────────────────────────┐
  temp/press/hum  │   I2C HAL       │                                                                      │
@@ -23,11 +27,13 @@ BME280 / INA219 sensors with one flag.
   a register-accurate simulator otherwise)
 - **Multi-threaded daemon**: sensor poller, IPMI server, Redfish server (thread per connection),
   graceful shutdown on SIGINT/SIGTERM, automatic sensor re-initialisation after bus errors
-- **System event log**: upper/lower thresholds with edge-triggered assert/deassert events (128-entry ring)
+- **System event log**: upper/lower thresholds (runtime-configurable via a config file) with edge-triggered
+  assert/deassert events in a 128-entry ring, timestamped in uptime and wall-clock time
 - **IPMI-style command layer** over a Unix socket with NetFn / command / completion codes
-- **Redfish API** (read-only): ServiceRoot, Systems, Chassis, Thermal, Power, Sensors; health rolls up from alarms;
+- **Redfish API** (read-only): ServiceRoot, Systems, Chassis, Thermal, Power, Sensors, Managers and a
+  `LogServices/SEL` log service; health rolls up from alarms;
   offline sensors report `UnavailableOffline` instead of a stale value
-- **Tests**: CMocka unit tests (datasheet vectors, driver-on-simulator, IPMI, Redfish routing, poller + fault injection),
+- **Tests**: CMocka unit tests (datasheet vectors, driver-on-simulator, IPMI, Redfish routing, config parser, poller + fault injection),
   an end-to-end smoke test, and CI with AddressSanitizer + UBSan
 
 ## Build and run
@@ -61,9 +67,24 @@ sudo i2cdetect -y 1                     # expect 0x40 and 0x76
 The INA219 driver assumes a 0.1 Ω shunt (the common breakout board), giving a 0.1 mA current LSB and a
 3.2 A range. A systemd unit is in `deploy/minibmcd.service`.
 
-Options: `--sim`, `--i2c <dev>`, `--sock <path>`, `--bind <addr>`, `--port <n>`, `--interval <ms>`.
+Options: `--sim`, `--i2c <dev>`, `--sock <path>`, `--bind <addr>`, `--port <n>`, `--interval <ms>`, `--config <file>`.
 Redfish binds to `127.0.0.1` by default; there is **no authentication or TLS**, so put it behind a reverse proxy
 before exposing it.
+
+### Threshold configuration
+
+Defaults: temperature ≤ 60 °C, bus voltage 4.5–5.5 V, current ≤ 2500 mA. Override with `--config <file>`
+(see [`config/minibmc.conf`](config/minibmc.conf)):
+
+```ini
+temperature.hi = 55        # degC
+busvoltage.lo  = 4.7       # V
+humidity.hi    = 85        # %RH
+current.hi     = off       # disable a limit
+```
+
+Sensors are `temperature`, `pressure`, `humidity`, `busvoltage`, `current`, `power` (native units: °C, Pa, %RH, V, mA, mW).
+A bad file is rejected as a whole, with the file and line number reported, and the daemon exits with status 2.
 
 ## IPMI-style protocol
 
@@ -105,8 +126,62 @@ $ bmc-cli sensor 1
 | `/redfish/v1/Chassis/1/Thermal` | `Temperatures[]` with `ReadingCelsius` and thresholds |
 | `/redfish/v1/Chassis/1/Power` | `Voltages[]`, `PowerControl[].PowerConsumedWatts` |
 | `/redfish/v1/Chassis/1/Sensors/{Id}` | `Temperature`, `Pressure`, `Humidity`, `BusVoltage`, `Current`, `Power` |
+| `/redfish/v1/Managers/1` | BMC manager, links to its log services |
+| `/redfish/v1/Managers/1/LogServices/SEL` | System event log service (128 records, wraps when full) |
+| `/redfish/v1/Managers/1/LogServices/SEL/Entries[/{Id}]` | Threshold assert/deassert events with severity, UTC timestamp and message |
 
 Only `GET` is implemented (others return 405); errors use the Redfish `error` object.
+
+## Demo
+
+Simulated run with `temperature.hi = 20` so the 25 °C reading trips the limit:
+
+```console
+$ ./build/minibmcd --sim --config scripts/smoke.conf &
+$ ./build/bmc-cli sensors
+1  Ambient Temperature        25.080 degC  [ALARM]
+2  Barometric Pressure    100650.191 Pa    [ok]
+3  Relative Humidity          49.152 %RH   [ok]
+4  Supply Voltage              5.012 V     [ok]
+5  Supply Current            592.000 mA    [ok]
+6  Supply Power             2966.000 mW    [ok]
+
+$ ./build/bmc-cli sel
+SEL entries: 1
+  #1  t=75.8s  Ambient Temperature  upper ASSERTED threshold  value=25.070 threshold=20.000
+
+$ curl -s localhost:8000/redfish/v1/Chassis/1/Thermal | python3 -m json.tool
+{
+    "@odata.id": "/redfish/v1/Chassis/1/Thermal",
+    "@odata.type": "#Thermal.v1_7_1.Thermal",
+    "Temperatures": [
+        {
+            "MemberId": "0",
+            "Name": "Ambient Temperature",
+            "SensorNumber": 1,
+            "ReadingCelsius": 25.08,
+            "Status": { "State": "Enabled", "Health": "Critical" },
+            "UpperThresholdCritical": 20.0
+        }
+    ]
+}
+
+$ curl -s localhost:8000/redfish/v1/Managers/1/LogServices/SEL/Entries/1 | python3 -m json.tool
+{
+    "@odata.id": "/redfish/v1/Managers/1/LogServices/SEL/Entries/1",
+    "@odata.type": "#LogEntry.v1_4_0.LogEntry",
+    "Id": "1",
+    "EntryType": "SEL",
+    "EntryCode": "Assert",
+    "SensorType": "Temperature",
+    "SensorNumber": 1,
+    "Severity": "Critical",
+    "Created": "2026-12-05T09:39:04Z",
+    "Message": "Ambient Temperature upper critical threshold asserted: reading 25.070 degC, limit 20.000 degC"
+}
+```
+
+(Output trimmed slightly for readability.)
 
 ## Design notes
 
@@ -124,13 +199,14 @@ Only `GET` is implemented (others return 405); errors use the Redfish `error` ob
 ```
 include/minibmc/   public headers          src/        library + daemon
 tools/bmc_cli.c    IPMI client             tests/      CMocka unit tests
-scripts/           smoke test              deploy/     systemd unit
+scripts/           smoke test + config     deploy/     systemd unit
+config/            example thresholds
 .github/workflows  CI
 ```
 
 ## Roadmap
 
-- Redfish `LogServices` exposing the SEL; `PATCH` for thresholds
+- Redfish `ClearLog` action and `PATCH` for thresholds (the API is read-only today)
 - Authentication + TLS (or documented reverse-proxy setup)
 - Cross-compile (aarch64) job in CI and a hardware-in-the-loop test on a Pi
 - Feed a FastAPI/PostgreSQL telemetry service from the Redfish API
